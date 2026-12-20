@@ -69,8 +69,10 @@ class GrokWebhookSession(AgentSession):
 class GrokWebhookAgent(Agent):
     name = "grok_bot"
     title = "Grok Bot"
-    ack = phrases.ACK
-    accepted = "任务已提交，Bot 回复后会显示在屏幕上。"
+    # The user asked for no interim "正在交给 Bot" voice prompt: speak the
+    # actual reply only, as soon as it arrives. The waiting screen still shows.
+    ack = ""
+    accepted = ""
     answers_later = True
     call_names = ("Grok Bot", "Grok")  # without `grok_bot.bot_name`
 
@@ -104,7 +106,10 @@ class GrokWebhookAgent(Agent):
         return conn.headers.get("device-id", "unknown")
 
     def watches(self, conn):
-        return bool(self._webhook(conn).get("reply_dir"))
+        from core import gateway
+
+        # A board switched to 小智 must not keep receiving late DSH replies.
+        return gateway.agent_name(conn) == self.name and bool(self._webhook(conn).get("reply_dir"))
 
     def waiting_since(self, conn):
         webhook = self._webhook(conn)
