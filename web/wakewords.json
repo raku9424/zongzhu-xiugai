@@ -1,3 +1,12 @@
 [
-  { "text": "你好宗主", "command": "ni hao zong zhu", "tested": true }
+  {
+    "text": "你好宗主",
+    "command": "ni hao zong zhu",
+    "tested": true
+  },
+  {
+    "text": "嗨肥鱼",
+    "command": "hai fei yu",
+    "tested": true
+  }
 ]
