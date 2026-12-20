@@ -235,7 +235,8 @@ def audio_to_data_stream(
         file_type = file_type.lstrip(".")
     # 读取音频文件，-nostdin 参数：不要从标准输入读取数据，否则FFmpeg会阻塞
     audio = AudioSegment.from_file(
-        audio_file_path, format=file_type, parameters=["-nostdin"]
+        audio_file_path, format=file_type, codec="mp3" if file_type == "mp3" else None,
+        parameters=["-nostdin"]
     )
 
     # 转换为单声道/指定采样率/16位小端编码（确保与编码器匹配）
@@ -274,8 +275,11 @@ async def audio_to_data(
         if file_type:
             file_type = file_type.lstrip(".")
         # 读取音频文件，-nostdin 参数：不要从标准输入读取数据，否则FFmpeg会阻塞
+        # EdgeTTS writes mp3. Naming the input decoder lets pydub decode without
+        # a separate ffprobe call (ffprobe is not present on this Windows host).
         audio = AudioSegment.from_file(
-            audio_file_path, format=file_type, parameters=["-nostdin"]
+            audio_file_path, format=file_type, codec="mp3" if file_type == "mp3" else None,
+            parameters=["-nostdin"]
         )
 
         # 转换为单声道/16kHz采样率/16位小端编码（确保与编码器匹配）
@@ -336,7 +340,8 @@ def audio_bytes_to_data_stream(
     else:
         # 其他格式用pydub
         audio = AudioSegment.from_file(
-            BytesIO(audio_bytes), format=file_type, parameters=["-nostdin"]
+            BytesIO(audio_bytes), format=file_type, codec="mp3" if file_type == "mp3" else None,
+            parameters=["-nostdin"]
         )
         audio = audio.set_channels(1).set_frame_rate(sample_rate).set_sample_width(2)
         raw_data = audio.raw_data
