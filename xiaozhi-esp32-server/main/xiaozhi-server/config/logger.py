@@ -106,7 +106,8 @@ def setup_logging(config=None):
             retention="30 days",  # 保留30天
             compression=None,
             encoding="utf-8",
-            enqueue=True,  # 异步安全
+            # DSH 的 Windows 沙箱禁止子进程/多进程命名管道；本机单进程同步写日志即可
+            enqueue=False,
             backtrace=True,
             diagnose=True,
         )
