@@ -15,6 +15,7 @@ from core.handle.textMessageHandler import TextMessageHandler
 from core.handle.textMessageType import TextMessageType
 from core.utils.util import remove_punctuation_and_length
 from core.providers.tts.dto.dto import ContentType, TTSMessageDTO, SentenceType
+from core.gateway import approval_prompt
 
 
 TAG = __name__
@@ -27,7 +28,8 @@ class ListenTextMessageHandler(TextMessageHandler):
         return TextMessageType.LISTEN
 
     async def handle(self, conn: "ConnectionHandler", msg_json: Dict[str, Any]) -> None:
-        if msg_json.get("state") in ("start", "detect"):
+        state = msg_json.get("state")
+        if state in ("start", "detect"):
             from core import gateway
             gateway.on_listen(conn)
         if "mode" in msg_json:
@@ -35,10 +37,17 @@ class ListenTextMessageHandler(TextMessageHandler):
             conn.logger.bind(tag=TAG).debug(
                 f"客户端拾音模式：{conn.client_listen_mode}"
             )
-        if msg_json["state"] == "start":
+        if state == "start":
+            wake_initiated = bool(getattr(conn, "_approval_wake_detected", False))
+            conn._approval_wake_detected = False
+            # A sound button short press in idle state starts listening without
+            # a preceding wake-word detect message. If the last Bot reply was
+            # the voice bridge's approval question, that press means "确认".
+            if not wake_initiated and await approval_prompt.confirm_from_button(conn):
+                return
             # 设备从播放模式切回录音模式,清除所有音频状态和缓冲区
             conn.reset_audio_states()
-        elif msg_json["state"] == "stop":
+        elif state == "stop":
             # 收到stop但asr未初始化，跳过处理
             if conn.asr is None:
                 return
@@ -55,7 +64,10 @@ class ListenTextMessageHandler(TextMessageHandler):
 
                     if len(asr_audio_task) > 0:
                         await conn.asr.handle_voice_stop(conn, asr_audio_task)
-        elif msg_json["state"] == "detect":
+        elif state == "detect":
+            conn._approval_wake_detected = True
+            # The user chose a voice wake word, not the BOOT confirm shortcut.
+            conn.approval_prompt_active = False
             conn.client_have_voice = False
             conn.reset_audio_states()
             if "text" in msg_json:
