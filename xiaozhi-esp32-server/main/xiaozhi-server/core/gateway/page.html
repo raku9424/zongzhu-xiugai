@@ -54,6 +54,15 @@ h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
 .card h3 { margin: 0 0 2px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .card .sub { color: var(--muted); font-size: 12.5px; }
+.mode-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+.mode-switch h3 { margin: 0; }
+.mode-tabs { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--gray-soft); }
+.mode-tabs button { all: unset; cursor: pointer; padding: 4px 16px; border-radius: 8px; font-size: 13px; color: var(--muted); }
+.mode-tabs button[aria-pressed="true"] { background: var(--panel); color: var(--accent); font-weight: 600; box-shadow: var(--shadow); }
+.mode-tabs button[disabled] { opacity: .45; cursor: default; }
+.mode-meta { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+.mode-warn { color: var(--warn); font-weight: 600; }
+.mode-switch .note { flex-basis: 100%; margin-top: 0; }
 .kv { display: grid; grid-template-columns: 76px 1fr; gap: 4px 8px; margin-top: 10px; font-size: 13px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
 .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--gray-soft); color: var(--muted); white-space: nowrap; }
@@ -153,6 +162,7 @@ section[hidden] { display: none; }
     <section data-page="overview">
       <h1>总览</h1>
       <p class="lead">哪几块板子在线、现在在做什么。每 3 秒刷新。</p>
+      <div class="card mode-switch" id="mode-switch"></div>
       <div class="stats">
         <div class="card stat"><div class="n" id="s-online">—</div><div class="sub">板子在线</div></div>
         <div class="card stat"><div class="n" id="s-total">—</div><div class="sub">后端启动以来说的话</div></div>
@@ -242,6 +252,23 @@ function stateText(state) {
   if (state.kind === "standby") return `<span class="pill ok">待机</span>`;
   return `<span class="pill">离线</span>`;
 }
+function renderMode() {
+  const el = document.getElementById("mode-switch"), m = data && data.mode;
+  if (!m) { el.innerHTML = ""; return; }
+  const ready = m.xiaozhi && m.xiaozhi.ready, can = canControl();
+  el.innerHTML = `<div><h3>对话模式</h3><div class="sub">切换后立刻对板子生效，并会记住。</div></div>
+    <div class="mode-tabs" role="group" aria-label="对话模式">
+      <button type="button" data-mode="xiaozhi" aria-pressed="${m.value === "xiaozhi"}" ${can ? "" : "disabled"}>小智</button>
+      <button type="button" data-mode="dsh" aria-pressed="${m.value === "dsh"}" ${can ? "" : "disabled"}>DSH</button>
+    </div>
+    <div class="mode-meta">当前：<b>${esc(m.label)}</b> · 小智模型：${esc((m.xiaozhi && m.xiaozhi.model) || "上游模型")} ${ready ? "已配置" : `<span class="mode-warn">未配置</span>`}</div>
+    <p class="note">小智：不交给 DSH，直接由上游大模型回答；DSH：交给 DeepSeek Harness。也可以对板子说“切到小智模式”“切到 DSH 模式”。${can ? "" : "（请先在设备页输入网关口令再切换）"}</p>`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("#mode-switch button[data-mode]");
+  if (!b || !data || !data.mode || b.disabled || data.mode.value === b.dataset.mode) return;
+  act("set_mode", "", b.dataset.mode);
+});
 function renderBoards() {
   const el = document.getElementById("boards");
   if (!data.boards.length) { el.innerHTML = `<div class="card empty">后端启动以来还没有板子连上来。</div>`; return; }
@@ -777,7 +804,7 @@ function renderLog() {
     </tr>`).join("") : `<tr><td colspan="6" class="empty">还没有${filter === "all" ? "" : "这一类的"}话。</td></tr>`;
 }
 function render() {
-  renderNav(); renderStats(); renderBoards(); renderModules(); renderLog(); renderTasks(); renderFlow(); renderLogin();
+  renderNav(); renderMode(); renderStats(); renderBoards(); renderModules(); renderLog(); renderTasks(); renderFlow(); renderLogin();
   // Only a slider stops the redraw (it would jump back while being dragged); typed text is kept (keepTyping)
   if (Date.now() > busyUntil && !document.querySelector("#devices input[type=range]:active, #music input[type=range]:active")) { renderDevices(); renderMusic(); }
 }

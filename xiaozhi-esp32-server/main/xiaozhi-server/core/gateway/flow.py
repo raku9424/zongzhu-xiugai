@@ -17,11 +17,13 @@ def view(config) -> dict:
     asr_name, asr = _selected(config, "ASR")
     tts_name, tts = _selected(config, "TTS")
     silence = vad.get("min_silence_duration_ms")
-    agent = gateway.AGENTS.get(gateway._settings(config)[1] or "")  # 默认交给的 AI（板子各自叫过别的名字时以板子为准）
+    xiaozhi_mode = gateway.mode() == gateway.MODE_XIAOZHI
+    agent = None if xiaozhi_mode else gateway.AGENTS.get(gateway._settings(config)[1] or "")  # 默认交给的 AI（板子各自叫过别的名字时以板子为准）
     agent = agent if agent is not None and agent.enabled(config) else None
     skills = [{"name": getattr(s, "title", "") or s.name} for s in active_skills(config)]
-    calls = [{"agent": gateway.AGENTS[name].label(config), "names": [names] if isinstance(names, str) else list(names)}
-             for name, names in gateway.agent_call_names(config).items()]
+    calls = [] if xiaozhi_mode else [
+        {"agent": gateway.AGENTS[name].label(config), "names": [names] if isinstance(names, str) else list(names)}
+        for name, names in gateway.agent_call_names(config).items()]
     boards = [(info.get("wake"), status.board_name(info.get("type")))
               for info in status._boards.values() if info.get("type") not in status.BRIDGE_TYPES | status.SIMULATED_TYPES]
     speaker = ((config.get("gateway") or {}).get("xiaoai") or {}).get("enabled")
@@ -40,6 +42,7 @@ def view(config) -> dict:
         "skills": skills,
         "calls": calls,
         "agent": agent.label(config) if agent else "",
+        "mode": gateway.mode_info(config),
         "boards": sorted({(w or "", n) for w, n in boards}),
         "speaker": {"on": bool(speaker), "wake_words": speaker_server.wake_words(config) if speaker else []},
     }

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from core import gateway
 from core.gateway import control, firmware, flow, modules, status, tasks, wake_assets
 from core.gateway.xiaoai import control as speaker_control, flash_job as speaker_flash, setup as speaker_setup
 
@@ -44,6 +45,7 @@ class GatewayPageHandler:
         handed = await asyncio.to_thread(tasks.cached, self.config, status.names())
         return web.json_response(status.snapshot(self.config) | {"music": music,
                                  "password": control.password_required(self.config),
+                                 "mode": gateway.mode_info(self.config),
                                  "settings": control.settings_view(self.config), "modules": checked,
                                  "tasks": handed, "flow": flow.view(self.config),
                                  "firmware": await asyncio.to_thread(firmware.listing),

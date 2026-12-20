@@ -176,7 +176,7 @@ def music_status() -> dict:
 
 
 # G8b step 5: wake words and call names set on this page (core/gateway/settings.py), in effect at once
-SETTING_ACTIONS = {"set_speaker_wake_words", "set_call_names", "set_auto_firmware", "check_releases"}
+SETTING_ACTIONS = {"set_speaker_wake_words", "set_call_names", "set_auto_firmware", "check_releases", "set_mode"}
 
 
 def settings_view(config) -> dict:
@@ -205,6 +205,11 @@ async def settings_action(config, action, value) -> dict:
     from core.gateway import settings
     from core.gateway.xiaoai import control as speaker_control
 
+    if action == "set_mode":
+        try:
+            return {"message": await gateway.set_mode(str(value or ""), config)}
+        except ValueError:
+            raise ControlError("模式只能是 xiaozhi 或 dsh") from None
     if action in ("set_auto_firmware", "check_releases"):
         from core.gateway import releases
 

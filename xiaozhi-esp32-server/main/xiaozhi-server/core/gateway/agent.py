@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
+from core.gateway import approval_prompt
 from core.gateway.agent_session import Activity, AgentSession, Done, Error, ErrorKind, TextDelta
 from core.handle import grokBotPhrases as phrases
 
@@ -120,7 +121,7 @@ async def hand_over(conn, agent, text) -> bool:
     if re.sub(r"[\W_]", "", command) in [*conn.config.get("wakeup_words", []), device_wake]:
         return False
     from core.handle.intentHandler import speak_txt
-    from core.handle.sendAudioHandle import send_stt_message
+    from core.handle.sendAudioHandle import send_stt_message, send_tts_message
 
     had_wake, rest = strip_wake_phrase(command, **wake_options(conn))
     if had_wake:
@@ -147,7 +148,14 @@ async def hand_over(conn, agent, text) -> bool:
                 conn.bot_ui_waiting = True
                 conn.reset_audio_states()
             # The ack plays while the AI is still being reached, so it does not claim success.
-            acked = await phrases.speak(conn, agent.ack)
+            # An agent may choose to stay silent until its real answer arrives (ack == "").
+            if agent.ack:
+                acked = await phrases.speak(conn, agent.ack)
+            elif event.label == WAITING_FOR_REPLY:
+                # send_stt_message opened a tts start; with no ack audio, close it
+                # immediately so the board goes idle, the waiting screen can show,
+                # and the real reply is not blocked by client_is_speaking.
+                await send_tts_message(conn, "stop")
         elif isinstance(event, TextDelta):
             said += event.text
         elif isinstance(event, Error):
@@ -168,7 +176,8 @@ async def hand_over(conn, agent, text) -> bool:
 
         status.reply_text(conn, said)  # shown under the sentence on the gateway page (G23)
     if not acked:
-        speak_txt(conn, text or agent.accepted)
+        if text or agent.accepted:
+            speak_txt(conn, text or agent.accepted)
     elif text:
         await _say_after_ack(conn, text, show=error is not None and error.kind != ErrorKind.UNKNOWN)
     return True
@@ -187,6 +196,7 @@ async def _say_after_ack(conn, text, show):
         conn.bot_ui_waiting = False
     conn.sentence_id = uuid.uuid4().hex
     conn.gateway_last_said = (time.time(), text)
+    approval_prompt.note_reply(conn, text)
     await send_tts_message(conn, "start")
     conn.client_is_speaking = True
     speak_txt(conn, text)
@@ -198,6 +208,7 @@ async def say_reply(conn, reply: TextDelta, request_id):
 
     text = reply.text
     conn.gateway_last_said = (time.time(), text)  # a question in it lets a bare "对" through (gateway.is_filler)
+    approval_prompt.note_reply(conn, text)
     sentence_id = uuid.uuid4().hex
     conn.sentence_id = sentence_id
     conn.bot_reply_sentence_id = sentence_id

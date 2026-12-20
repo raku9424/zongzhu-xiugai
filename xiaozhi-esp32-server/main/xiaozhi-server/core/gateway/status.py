@@ -339,9 +339,12 @@ def _agent_label(name, config):
 
 
 def snapshot(config):
+    from core.gateway import MODE_XIAOZHI, mode
+
     now = time.time()
     gateway = config.get("gateway") or {}
     agent = gateway.get("agent", "grok_bot") or None
+    xiaozhi_mode = mode() == MODE_XIAOZHI
     live = {}
     for conn in list(_conns.values()):
         if conn.device_id:
@@ -366,7 +369,8 @@ def snapshot(config):
             "ip": (conn.client_ip if conn else None) or info.get("ip", ""), "online": bool(conns) or linked,
             "wake": info.get("wake", "") if bridge else _wake_of(device_id, info, conn, now)[0],
             "wake_pending": False if bridge else _wake_of(device_id, info, conn, now)[1],
-            "agent": _agent_label(_agent(conn, device_id, agent), config),
+            "agent": ("小智（上游对话）" if xiaozhi_mode else
+                      _agent_label(_agent(conn, device_id, agent), config)),
             "state": _state(conn, now) if conn else {"kind": "standby" if linked else "offline"},
             "seen": info.get("seen"),
             "info": _with_play(info.get("info"), device_id) if bridge else info.get("info"),

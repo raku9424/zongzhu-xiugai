@@ -16,6 +16,7 @@ A connection can narrow the skills with `conn.gateway_skills` (a list of names):
 sets [] so its sentences only go to the AI, and music (played on this Mac) never starts for it.
 Skills are in core/gateway/skills/ (see skill.py), AIs in core/gateway/agents/ (see agent.py).
 """
+import json
 import re
 import time
 import uuid
@@ -27,6 +28,9 @@ from core.gateway.skill import Skill
 TAG = "gateway"
 DEFAULT_SKILLS = ["local_music"]
 DEFAULT_AGENT = "grok_bot"
+MODE_DSH = "dsh"
+MODE_XIAOZHI = "xiaozhi"
+MODE_LABELS = {MODE_DSH: "DSH", MODE_XIAOZHI: "小智"}
 
 SKILLS: dict = {}
 AGENTS: dict = {}
@@ -51,6 +55,36 @@ def _settings(config):
     skills = gateway.get("skills", DEFAULT_SKILLS)
     agent = gateway.get("agent", DEFAULT_AGENT)
     return list(skills or []), agent or None
+
+
+def mode():
+    """The live conversation mode, saved by the gateway page / voice command.
+
+    DSH is the existing route (skills, call names, then the configured AI). 小智 bypasses
+    the gateway's AI layers and lets the upstream xiaozhi chat pipeline answer with its LLM.
+    """
+    from core.gateway import settings
+
+    value = settings.get("mode")
+    return value if value in MODE_LABELS else MODE_DSH
+
+
+def _xiaozhi_llm(config):
+    name = (config.get("selected_module") or {}).get("LLM") or ""
+    details = (config.get("LLM") or {}).get(name) or {}
+    key = str(details.get("api_key") or "")
+    ready = bool(details) and details.get("type") != "bot_only" and bool(key) and "你的" not in key
+    return {"llm": name, "model": details.get("model_name") or name, "ready": ready}
+
+
+def mode_info(config):
+    """What the gateway page needs to draw the 小智 / DSH switch."""
+    value = mode()
+    name = _settings(config)[1]
+    agent = AGENTS.get(name)
+    return {"value": value, "label": MODE_LABELS[value],
+            "dsh": {"label": agent.label(config) if agent is not None and agent.enabled(config) else "DSH"},
+            "xiaozhi": _xiaozhi_llm(config)}
 
 
 def active_skills(config):
@@ -84,6 +118,8 @@ def agent_call_names(config) -> dict:
 
 def agent_name(conn):
     """This board's AI: the one it last called by name, else the configured one (None: upstream chat)."""
+    if mode() == MODE_XIAOZHI:
+        return None
     chosen = getattr(conn, "gateway_agent", None)
     if chosen is None:
         device = getattr(conn, "device_id", None)
@@ -101,8 +137,9 @@ def active_agent(conn):
 
 
 def hotwords(config) -> list:
-    names = [word for value in agent_call_names(config).values()
-             for word in ([value] if isinstance(value, str) else value or ())]
+    names = ([] if mode() == MODE_XIAOZHI else
+             [word for value in agent_call_names(config).values()
+              for word in ([value] if isinstance(value, str) else value or ())])
     return names + [word for skill in active_skills(config) for word in skill.hotwords(config)]
 
 
@@ -164,6 +201,18 @@ async def dispatch(conn, text) -> bool:
         conn.logger.bind(tag=TAG).info(f"只有语气词，不提交: {text}")
         status.finish(record, "filter", "语气词，不提交")
         return True
+    mode_command = _mode_command(conn, text)
+    if mode_command:
+        action, value = mode_command
+        if action == "set":
+            await set_mode(value, conn.config, speak_to=conn, user_text=text)
+            target = "模式切换"
+        else:
+            message = _mode_query_message(conn.config)
+            await _announce_mode(conn, message, user_text=text)
+            target = "查询模式"
+        status.finish(record, "skill", target)
+        return True
     kind = status.classify(conn, text)
     conn.gateway_not_sent = None
     call = None if kind else _call_name(conn, text)
@@ -190,6 +239,8 @@ def _call_name(conn, text):
     from core.gateway.call_names import match_call_name
     from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
 
+    if mode() == MODE_XIAOZHI:
+        return None
     command = extract_command(text)
     if not command:
         return None
@@ -212,8 +263,114 @@ def use_agent(conn, name):
 
 def call_words(config) -> dict:
     """{call name: AI module name}: the Xiaomi speaker also wakes on these (core/gateway/xiaoai/)."""
+    if mode() == MODE_XIAOZHI:
+        return {}
     return {word: name for name, words in agent_call_names(config).items()
             for word in ([words] if isinstance(words, str) else words or ()) if str(word).strip()}
+
+
+_MODE_VERB = (r"(?:切换?|换回|换成|换|改回|改成|改为|改用|改|回到|回|用回|用|转回|转到|转成|"
+              r"打开|开启|启用|使用|进入|调到|调整到|调成|变成|变|到|成)")
+_MODE_POLITE = (r"(?:(?:请|帮我|麻烦你?|谢谢|给我)(?:帮我)?|(?:我)?(?:想|要|想要|需要))?"
+                r"(?:现在|马上|立刻|直接)?(?:先)?(?:把(?:模式|它)?|(?:对话)?模式)?")
+_MODE_TAIL = r"(?:模式)?(?:吧|一下|啊|呀)?"
+_XIAOZHI_MODE_RE = re.compile(
+    rf"{_MODE_POLITE}(?:小智模式|{_MODE_VERB}(?:到|成|回)?小智(?:模式)?|"
+    rf"小智(?:模式)?{_MODE_VERB}(?:打开|开启|启用)?){_MODE_TAIL}")
+_DSH_NAMES = r"(?:dsh|deepseek|深度求索)"
+_DSH_MODE_RE = re.compile(
+    rf"{_MODE_POLITE}(?:{_DSH_NAMES}(?:模式)?|{_MODE_VERB}(?:到|成|回)?{_DSH_NAMES}(?:模式)?|"
+    rf"{_DSH_NAMES}(?:模式)?{_MODE_VERB}(?:打开|开启|启用)?){_MODE_TAIL}")
+_MODE_QUERY = {"什么模式", "查询模式", "查看模式", "当前模式", "用的什么模式", "用的哪个模式"}
+
+
+def _mode_command(conn, text):
+    """("set", mode) for a spoken 小智 / DSH mode command, ("query", None), or None."""
+    from core.handle.grokBotHandle import extract_command, strip_wake_phrase, wake_options
+
+    command = extract_command(text) or ""
+    _, rest = strip_wake_phrase(command, **wake_options(conn))
+    plain = re.sub(r"[^0-9a-z\u4e00-\u9fff]", "", rest.lower())
+    if not plain:
+        return None
+    if ("什么模式" in plain or plain in _MODE_QUERY
+            or plain.endswith(("模式是什么", "模式是啥", "模式叫什么"))):
+        return "query", None
+    if _XIAOZHI_MODE_RE.fullmatch(plain):
+        return "set", MODE_XIAOZHI
+    if _DSH_MODE_RE.fullmatch(plain):
+        return "set", MODE_DSH
+    return None
+
+
+def _mode_query_message(config):
+    if mode() == MODE_DSH:
+        return "现在是 DSH 模式。"
+    llm = _xiaozhi_llm(config)
+    text = "现在是小智模式"
+    if llm["ready"]:
+        text += f"，使用{llm['model']}。"
+    else:
+        text += "，不过大模型还没有配置好。"
+    return text
+
+
+async def _announce_mode(conn, text, user_text=None):
+    """Say a short mode message without sending it to an AI.  user_text == None:
+    the switch came from the gateway page, so replace any waiting screen first."""
+    from core.handle.intentHandler import speak_txt
+    from core.handle.sendAudioHandle import send_stt_message, send_tts_message
+
+    conn.bot_ui_waiting = False
+    conn.bot_input_until = 0
+    conn.client_abort = False
+    conn.sentence_id = uuid.uuid4().hex
+    conn.last_activity_time = time.time() * 1000
+    if user_text is not None:
+        await send_stt_message(conn, user_text)
+    else:
+        if getattr(conn, "features", {}).get("bot_ui"):
+            await conn.websocket.send(json.dumps({
+                "type": "bot_wait", "state": "reply", "text": text, "session_id": conn.session_id,
+            }, ensure_ascii=False))
+        await send_tts_message(conn, "start")
+        conn.client_is_speaking = True
+    speak_txt(conn, text)
+
+
+async def set_mode(value, config, speak_to=None, user_text=None):
+    """Switch the global 小智 / DSH mode, save it, and notify live connections.
+
+    A voice switch gets a short spoken confirmation.  A page switch only sends a
+    visible/readable message to boards that were waiting for a DSH reply, so the
+    old waiting screen is cleared; idle boards just start using the new mode.
+    """
+    if value not in MODE_LABELS:
+        raise ValueError("unknown gateway mode")
+    from core.gateway import settings
+
+    previous = mode()
+    changed = previous != value
+    if changed:
+        settings.put("mode", value)
+    message = (f"已切换到{MODE_LABELS[value]}模式。" if changed
+               else f"已经是{MODE_LABELS[value]}模式了。")
+    if value == MODE_XIAOZHI and not _xiaozhi_llm(config)["ready"]:
+        message += "不过小智的大模型还没有配置好。"
+
+    for conn in list(status._conns.values()):
+        was_waiting = bool(getattr(conn, "bot_ui_waiting", False))
+        if changed:
+            conn.bot_ui_waiting = False
+            conn.bot_input_until = 0
+            conn.gateway_resume = None
+            if value == MODE_DSH:
+                warm(conn)
+        if conn is speak_to:
+            await _announce_mode(conn, message, user_text=user_text)
+        elif changed and was_waiting:
+            await _announce_mode(conn, message)
+    return message
 
 
 async def _answer_call(conn, heard, name, rest):
