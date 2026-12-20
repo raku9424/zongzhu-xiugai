@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <cmath>
 #include <functional>
 #include <string>
@@ -81,6 +83,17 @@ public:
         lv_label_set_long_mode(notification_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
 
+        // Small clock in the top-right group: [mute] [HH:MM] [battery].
+        // It replaces the old centred "宗主 · HH:MM" status text.
+        if (battery_label_ != nullptr) {
+            lv_obj_t* right_icons = lv_obj_get_parent(battery_label_);
+            clock_label_ = lv_label_create(right_icons);
+            lv_obj_set_style_text_color(clock_label_, lv_color_hex(0xbdbdbd), 0);
+            lv_obj_set_style_margin_right(clock_label_, 4, 0);
+            lv_label_set_text(clock_label_, "");
+            lv_obj_move_to_index(clock_label_, lv_obj_get_index(battery_label_));
+        }
+
         lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(bottom_bar_, screen_.text_w);
@@ -126,10 +139,22 @@ public:
         ESP_LOGI(kTag, "Eyes ready, subtitle mode %d", static_cast<int>(subtitle_mode_));
     }
 
+    void UpdateStatusBar(bool update_all = false) override {
+        UpdateClock();
+        SpiLcdDisplay::UpdateStatusBar(update_all);
+    }
+
     void SetStatus(const char* status) override {
-        const std::string title = std::string("宗主 · ") + status;
-        SpiLcdDisplay::SetStatus(title.c_str());
-        SetEmotion(strncmp(status, "等待 Bot", strlen("等待 Bot")) == 0 ? "thinking" : "neutral");
+        if (IsClockText(status)) {
+            // LvglDisplay::UpdateStatusBar sends the idle HH:MM tick through
+            // SetStatus(); route it to the small clock beside the battery.
+            SpiLcdDisplay::SetStatus("");
+            SetClockText(status);
+            return;
+        }
+        const char* shown = status ? status : "";
+        SpiLcdDisplay::SetStatus(shown);
+        SetEmotion(strncmp(shown, "等待 Bot", strlen("等待 Bot")) == 0 ? "thinking" : "neutral");
     }
 
     void SetEmotion(const char* emotion) override {
@@ -248,6 +273,42 @@ private:
     lv_obj_t* canvas_ = nullptr;
     EyeGeom geom_[2];
 
+    lv_obj_t* clock_label_ = nullptr;
+    int last_clock_minute_ = -1;
+
+    static bool IsClockText(const char* text) {
+        if (!text || strlen(text) != 5 || text[2] != ':')
+            return false;
+        for (int i : {0, 1, 3, 4}) {
+            if (text[i] < '0' || text[i] > '9')
+                return false;
+        }
+        return true;
+    }
+
+    void SetClockText(const char* text) {
+        if (!clock_label_)
+            return;
+        DisplayLockGuard lock(this);
+        lv_label_set_text(clock_label_, text);
+    }
+
+    void UpdateClock() {
+        if (!setup_ui_called_ || !clock_label_)
+            return;
+        time_t now = time(nullptr);
+        struct tm* tm_now = localtime(&now);
+        if (!tm_now || tm_now->tm_year < 2025 - 1900)
+            return;
+        const int minute = tm_now->tm_hour * 60 + tm_now->tm_min;
+        if (minute == last_clock_minute_)
+            return;
+        last_clock_minute_ = minute;
+        char text[8];
+        snprintf(text, sizeof(text), "%02d:%02d", tm_now->tm_hour, tm_now->tm_min);
+        SetClockText(text);
+    }
+
     // Performance counters, logged every 30 s.
     uint32_t refreshes_ = 0, renders_ = 0, max_gap_ms_ = 0, last_stat_ = 0;
     int64_t draw_us_ = 0, max_draw_us_ = 0;
@@ -296,8 +357,8 @@ private:
             lv_obj_set_style_bg_image_src(obj, nullptr, 0);
         }
         lv_obj_set_style_bg_opa(top_bar_, LV_OPA_TRANSP, 0);
-        for (auto label :
-             {status_label_, notification_label_, network_label_, mute_label_, battery_label_}) {
+        for (auto label : {status_label_, notification_label_, network_label_, mute_label_,
+                           battery_label_, clock_label_}) {
             lv_obj_set_style_text_color(label, lv_color_hex(0xbdbdbd), 0);
         }
         lv_obj_set_style_text_color(chat_message_label_, lv_color_white(), 0);
